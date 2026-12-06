@@ -134,13 +134,21 @@ object AppCatalog {
     private const val CATEGORY_APPSTORE_LAUNCHER = "android.intent.category.APPSTORE_LAUNCHER"
 
     /**
-     * Apps that declare no launcher category at all, so no query finds them; most are firmware apps
-     * the maker's own launcher shows. Each entry names the TV it was found on.
+     * Apps with no intent filter a launcher-category query can match — the action is not
+     * ACTION_MAIN, or there is no launcher category at all — so no query finds them; most are
+     * firmware apps the maker's own launcher shows. Each entry names the TV it was found on.
      */
     private val UNLISTED_ENTRIES = listOf(
         // Xiaomi MiTV-MFTR0
         ComponentName("com.xiaomi.mitv.mediaexplorer", "com.xiaomi.mitv.mediaexplorer.NewScraperMainEntryActivity"), // 高清播放器
         ComponentName("com.xiaomi.smarthome.tv", "com.xiaomi.smarthome.tv.ui.MainActivity"), // 米家
+        // 电视商城 on MiTV-MFFU0 (Android 14, OS4.0.18), from a dumpsys package on the TV: its entry
+        // is xiaomi.mitv.shop.action.SHOP_HOME_ACTIVITY + CATEGORY_LAUNCHER, with a second filter of
+        // ACTION_MAIN + CATEGORY_MONKEY, so no launcher-category query matches it. Listed in Home
+        // and opens on that TV. The same missing-app shape as issue #1800 (whose MiTV-1.3.125 shows
+        // a different behaviour — appearing after being opened from the stock launcher — and needs
+        // its own dump before its entries can be added).
+        ComponentName("com.xiaomi.mitv.shop", "com.xiaomi.mitv.shop.ShopHomeActivity"),
         // 小微畅聊, Tencent's video calls inside Sony's search app; MAIN only, no category
         // (BRAVIA XR-75X91L, Android 12, issue #1074, found by the reporter).
         ComponentName("com.sony.dtv.searchapp", "com.ktcp.aiagent.xwability.activity.VoipHomeActivity"),
@@ -341,8 +349,9 @@ object AppCatalog {
      * Places inside firmware apps worth a tile of their own. Xiaomi's children's mode lives in
      * PatchWall, which owners otherwise never open: it is where the children's channel is, and the
      * reason to go back to PatchWall at all in a home with Aerial (issue #332). Started directly
-     * (KidsHomeActivity on MiTV-MFTR0), it is not PatchWall's home screen, so Home Guard leaves it
-     * in front; Home comes back to Aerial.
+     * (KidsHomeActivity on MiTV-MFTR0), it is not PatchWall's home screen; MainActivity still marks
+     * it opened on purpose, as the guard can see only its package (issue #1918). Home comes back to
+     * Aerial.
      */
     private fun shortcuts(context: Context, pm: PackageManager): List<AppEntry> {
         val kids = Intent("android.intent.action.ENTER_KIDS_MODE").setPackage("com.mitv.tvhome")

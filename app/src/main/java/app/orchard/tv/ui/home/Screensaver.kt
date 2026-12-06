@@ -419,12 +419,10 @@ internal val SaverClockTop = 40.dp
 internal val SaverClockSide = 56.dp
 
 /**
- * Before Android 7.0 network_security_config is ignored, so Apple Root CA is never trusted and
- * HTTPS to Apple's video host always fails, but only after the player has retried for about half a
- * minute (34 s on TCL 75S365C). Those versions start on HTTP. From 7.0 on this is set for the rest of
- * the process once a film fails over HTTPS.
+ * Retain the HTTP retry on Android 7+. On Android 5 and 6, AerialStream uses HTTPS with its own
+ * Apple root because the system ignores network_security_config and Apple can redirect HTTP to HTTPS.
  */
-private var aerialsOverHttp by mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.N)
+private var aerialsOverHttp by mutableStateOf(false)
 
 /**
  * The quality a decoder gave up on, for the rest of the process: the screensaver then starts one
@@ -561,10 +559,7 @@ private fun AerialSaver(
                     attempt++
                     return
                 }
-                // Apple's video host chains to Apple Root CA, which Android does not ship. From 7.0 on
-                // network_security_config trusts it for this host; 5.0 and 6.0 ignore that file and
-                // start on HTTP. The same files are served over plain HTTP; try that before giving up.
-                if (!aerialsOverHttp) {
+                if (!aerialsOverHttp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     aerialsOverHttp = true
                     load(player.currentMediaItemIndex)
                 } else {
@@ -707,9 +702,11 @@ private fun PhotoSaver(
     // Each photo fades in over the last, which stays whole beneath it (no dip to black mid-way).
     Dissolve(targetState = image, durationMs = 2000, easing = LinearEasing, label = "photo") { current ->
         if (current != null) {
-            // Ken Burns: a slow push in, alternating direction slide to slide.
+            // Ken Burns: a slow push in, alternating direction slide to slide. Skipped on Lite
+            // devices (AerialSettings.lite) where continuous 60 fps full-screen scaling heats up
+            // weak GPUs during an idle screensaver.
             val push = remember { Animatable(0f) }
-            LaunchedEffect(Unit) { if (!reduced) push.animateTo(1f, tween(20_000, easing = LinearEasing)) }
+            LaunchedEffect(Unit) { if (!reduced && !AerialSettings.lite) push.animateTo(1f, tween(20_000, easing = LinearEasing)) }
             val dir = if (current.first.mod(2) == 0) 1f else -1f
             Canvas(
                 Modifier.fillMaxSize().graphicsLayer {

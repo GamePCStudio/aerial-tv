@@ -492,7 +492,25 @@ object SystemProbe {
     }
     private fun xgimiDisplayManagerClass(): Class<*>? = xgimiDisplayManagerClassOnce
 
+    /**
+     * Whether this is XGIMI's Chinese GMUI firmware, where a plain app may reach the light-engine
+     * HAL (Z7X on GMUI 6.11, `pig_chivalrous` on GMUI 9). The overseas Android TV firmware of the
+     * Halo (Amlogic tl1, Android 9) ships the same com.xgimi.api.jar, but SELinux denies an app the
+     * HAL and DisplayManager's native setup dereferences the missing service: a SIGSEGV no
+     * runCatching can catch, one second into every start of Aerial (issue #1867, the reporter's
+     * tombstone). That firmware has neither of GMUI's own packages. Null until a context told.
+     */
+    @Volatile internal var xgimiGmui: Boolean? = null
+    private val XGIMI_GMUI_PACKAGES = listOf("com.xgimi.home", "com.android.newsettings")
+
+    /** Looks once whether this is GMUI; see [xgimiGmui]. Called where a context is at hand. */
+    fun noteXgimiFirmware(context: Context) {
+        if (xgimiGmui != null) return
+        xgimiGmui = XGIMI_GMUI_PACKAGES.any { isInstalled(context, it) }
+    }
+
     internal fun xgimiDisplayManager(): Any? {
+        if (xgimiGmui != true) return null
         val c = xgimiDisplayManagerClass() ?: return null
         return runCatching { c.getMethod("getInstance").invoke(null) }.getOrNull()
             ?: runCatching { c.getDeclaredConstructor().also { it.isAccessible = true }.newInstance() }.getOrNull()
@@ -854,6 +872,13 @@ object SystemProbe {
                 .putExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_TV_INPUT))
             if (runCatching { context.startService(key) }.getOrNull() != null) return true
         }
+        // Cultraview's own source list, the panel the remote's input key shows (Guomei TV, HiSilicon
+        // huanglong, Android 15, issue #1910: the reporter found it in the activity history, and
+        // the player's action below did nothing there). Opened by component, only an exported one.
+        val cultraviewList = Intent(Intent.ACTION_MAIN).setComponent(CULTRAVIEW_SOURCE_LIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { pm.getActivityInfo(CULTRAVIEW_SOURCE_LIST, 0) }.getOrNull()?.exported == true &&
+            runCatching { context.startActivity(cultraviewList) }.isSuccess
+        ) return true
         // Cultraview's TV player (com.cultraview.livetv), what the firmware's source menu and the
         // remote's input key open on boards that register no inputs with Android: its MainActivity
         // answers this action (Guomei TV, issue #1712; the reporter read it from the APK, the TV
@@ -891,6 +916,7 @@ object SystemProbe {
 
     private const val MSTAR_SOURCE_INFO = "com.mstar.tv.tvplayer.ui.intent.action.SOURCE_INFO"
     private const val CULTRAVIEW_SIGNAL_SOURCE = "com.cultraview.common.signalsource"
+    private val CULTRAVIEW_SOURCE_LIST = ComponentName("com.cultraview.setting", "com.cultraview.setting.SourceActivity")
     private val LETV_SOURCES = ComponentName("com.stv.signalsourcemanager", "com.stv.signalsourcemanager.MainActivity")
     private val MSTAR_SOURCE_LIST = ComponentName("com.mstar.tvsetting", "com.mstar.tvsetting.hotkey.InputSourceListViewActivity")
     private val FOXCONN_SOURCES = ComponentName("com.mstar.tvsetting", "com.foxconn.etvg.inputsource.FxcInputSourceActitvity")
@@ -1076,8 +1102,10 @@ object SystemProbe {
                 // which wakes it from standby as picking it in the TV's own list does; the port's
                 // only switches the picture (Sony BRAVIA XR90 with an Apple TV and a PS5, issue #259).
                 val cec = infos.firstOrNull { it.parentId == info.id }
-                val generic = genericRoute(cec ?: info, kind)
-                val intent = (if (xiaomi) xiaomiRoute(info, kind, label, profile)?.takeIf { resolves(context, it) } else null)
+                val generic = toTheTvApp(context, genericRoute(cec ?: info, kind))
+                // Mi TV 4's droidlogic ports, numbered by the firmware itself (see droidlogicSource).
+                val firmwareSource = if (xiaomi && kind == SourceKind.Hdmi) droidlogicSource(info.id, label, ::xiaomiHdmiOrder) else null
+                val intent = (if (xiaomi) xiaomiRoute(info, kind, label, profile, firmwareSource)?.takeIf { resolves(context, it) } else null)
                     // TCL's own inputs go to TCL's player before the generic intent: a file manager
                     // answers any content:// VIEW (with the provider's cursor type), so the
                     // passthrough intent "resolved" and every source tile opened Solid Explorer
@@ -1094,7 +1122,7 @@ object SystemProbe {
                     ?.takeIf { it.isNotBlank() && !GENERIC_CEC_NAME.matches(it) }
                 TvSource(
                     id = info.id,
-                    label = hw(info.id)?.let { profile.labels[it] } ?: label,
+                    label = firmwareSource?.let { "HDMI ${it - 22}" } ?: hw(info.id)?.let { profile.labels[it] } ?: label,
                     kind = kind,
                     connected = device != null || state == TvInputManager.INPUT_STATE_CONNECTED && kind != SourceKind.Tuner,
                     deviceName = device,
@@ -1226,9 +1254,25 @@ object SystemProbe {
         ComponentName(TCL_PLAYER, "$TCL_PLAYER.TVActivity")
             .takeIf { runCatching { context.packageManager.getActivityInfo(it, 0) }.isSuccess }
 
-    private fun tclIntent(player: ComponentName, ordinal: Int): Intent = Intent().setComponent(player)
+    /**
+     * [name] is the input's name in TCL's middleware (HDMI1, DTV, AV1), which the player on TCL
+     * Smart TV Pro (BeyondTV4, Android 11, firmware V8-R51MT02-LF1R006) reads as `targetSource`,
+     * ignoring `targetSourceId`: every tile opened the player on the input it was last on (issue
+     * #1878, the reporter's adb: `--es targetSource HDMI2` switched, the ids did not). Players that
+     * read the id ignore the extra they don't know.
+     */
+    private fun tclIntent(player: ComponentName, ordinal: Int, name: String?): Intent = Intent().setComponent(player)
         .putExtra("targetSourceId", ordinal)
+        .apply { if (name != null) putExtra("targetSource", name) }
         .putExtra("referer", "com.tcl.settings.module_source")
+
+    /** The middleware's name for an input of [kind] labelled [label]; see [tclIntent]. */
+    internal fun tclSourceName(kind: SourceKind, label: String): String? = when (kind) {
+        SourceKind.Hdmi -> HDMI_DIGIT.find(label.trim())?.groupValues?.get(1)?.let { "HDMI$it" }
+        SourceKind.Tuner -> "DTV"
+        SourceKind.Av -> "AV1"
+        else -> null
+    }
 
     /**
      * FFALCON/TCL T966D5 (Android 14) lists its inputs in the framework, but nothing there opens
@@ -1240,14 +1284,15 @@ object SystemProbe {
      * too. Without a hardware id, the MT5879 ordinals by the input's name (see tclSources).
      */
     private fun tclRoute(player: ComponentName, kind: SourceKind, label: String, hw: Int?): Intent? {
-        if (hw != null && kind != SourceKind.Other) return tclIntent(player, hw)
+        val name = tclSourceName(kind, label)
+        if (hw != null && kind != SourceKind.Other) return tclIntent(player, hw, name)
         val ordinal = when (kind) {
             SourceKind.Hdmi -> Regex("(\\d)").find(label)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..4 }?.let { 7 + it }
             SourceKind.Tuner -> 2
             SourceKind.Av -> 3
             else -> null
         } ?: return null
-        return tclIntent(player, ordinal)
+        return tclIntent(player, ordinal, name)
     }
 
     /**
@@ -1264,7 +1309,7 @@ object SystemProbe {
             kind = kind,
             connected = false,
             deviceName = null,
-            intent = tclIntent(player, ordinal).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            intent = tclIntent(player, ordinal, name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         return listOf(
             source("HDMI1", 8, SourceKind.Hdmi, "HDMI 1"),
@@ -1453,7 +1498,24 @@ object SystemProbe {
 
     fun hw(id: String): Int? = Regex("/HW(\\d+)$").find(id)?.groupValues?.get(1)?.toIntOrNull()
 
-    private fun xiaomiRoute(info: TvInputInfo, kind: SourceKind, label: String, profile: DeviceProfile): Intent? {
+    /**
+     * The player's source id for one of droidlogic's HDMI inputs on a Xiaomi TV, from the
+     * firmware's own hdmiN_order for the port the input's service names (Hdmi1InputService,
+     * labelled "HDMI1"), or null. Mi TV 4 boards wire droidlogic's ports to the panel's in
+     * different orders, even on one firmware: Hdmi3InputService/HW7 is panel HDMI 1 (source 23)
+     * on 22.8.15 and 22.11 (#592 #584 #514), Hdmi1InputService/HW5 is on a 22.10.20.3354 board
+     * (MiTV4-ANSM0, #1906: hdmi1_order 23, source 23 shows that port's picture, the profile's 25
+     * found nothing), and hdmi1_order was 25 = panel HDMI 3 on 20.3.9 and 22.8.15 (#874 #923).
+     * Every one of those agrees with the order, so it goes ahead of the model's profile. Only
+     * 23–25, the three ports these TVs have.
+     */
+    internal fun droidlogicSource(id: String, label: String, order: (Int) -> String?): Int? {
+        if (!id.startsWith("com.droidlogic.tvinput/") || hw(id) == null) return null
+        val port = Regex("HDMI\\s*(\\d+)", RegexOption.IGNORE_CASE).find(label)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return order(port)?.trim()?.toIntOrNull()?.takeIf { it in 23..25 }
+    }
+
+    private fun xiaomiRoute(info: TvInputInfo, kind: SourceKind, label: String, profile: DeviceProfile, firmwareSource: Int? = null): Intent? {
         val n = hw(info.id) ?: return null
         return when (kind) {
             // MediaTek hardware ids HW5.. map onto Xiaomi's source ids 23.. for HDMI. Models whose
@@ -1463,7 +1525,7 @@ object SystemProbe {
                 .setComponent(ComponentName(XIAOMI_PLAYER, "$XIAOMI_PLAYER.ExternalSourceActivity"))
                 .putExtra(
                     "input",
-                    profile.xiaomiSourceIds[n] ?: xiaomiConfiguredSource(label)
+                    firmwareSource ?: profile.xiaomiSourceIds[n] ?: xiaomiConfiguredSource(label)
                         ?: profile.xiaomiFallbackSourceIds[n] ?: (n + 18),
                 )
             // DP and USB-C numbers do not follow the HDMI ones (#62), so only models whose numbers
@@ -1519,6 +1581,20 @@ object SystemProbe {
         // digital tuner the profile shows as DTMB (Redmi X50 MiTV-NSOP0, #738).
         label.contains("DVB", ignoreCase = true) -> true
         else -> hw == 0
+    }
+
+    /**
+     * The TV's own app for [intent] where an installed app answers it too: a file manager takes
+     * any content:// VIEW, so the tuners' channel link asked which app to use, the firmware's
+     * 信源播放 or ES File Explorer (OPPO OPPOCNM632, Android 9, issue #1908, the reporter's
+     * screenshots). Only where exactly one of those answering is a system app; unchanged otherwise.
+     */
+    private fun toTheTvApp(context: Context, intent: Intent): Intent {
+        val all = runCatching { context.packageManager.queryIntentActivities(intent, 0) }.getOrNull().orEmpty()
+        if (all.size < 2) return intent
+        val system = all.map { it.activityInfo.applicationInfo }.filter { it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 }
+            .map { it.packageName }.distinct()
+        return if (system.size == 1) intent.setPackage(system.single()) else intent
     }
 
     private fun genericRoute(info: TvInputInfo, kind: SourceKind): Intent =
