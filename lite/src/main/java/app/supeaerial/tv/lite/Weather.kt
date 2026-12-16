@@ -35,7 +35,7 @@ object Weather {
 
     private lateinit var prefs: SharedPreferences
     private lateinit var app: Context
-    private var lastAttempt = 0L
+    private var lastAttempt = Long.MIN_VALUE / 2
     @Volatile private var failed = false
     /** Failed readings in a row: the retry waits 3, 6, 12 ... minutes, at most an hour (issue #1576). */
     @Volatile private var failures = 0
@@ -62,12 +62,13 @@ object Weather {
     /** Fetches on [run] (a background executor) when due; [done] on the main thread when it changed. */
     fun refreshIfStale(run: (Runnable) -> Unit, force: Boolean = false, networkUp: Boolean = false, done: () -> Unit) {
         if (!::prefs.isInitialized) return
-        val since = System.currentTimeMillis() - lastAttempt
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val since = if (lastAttempt < 0L) REFRESH_MS else nowElapsed - lastAttempt
         // A network come up after a failed try is tried at once: Home started at boot before Wi-Fi
         // joined kept the weather of the day before (ZTE W152D, issue #1443).
         if (inFlight) return
         if (!force && since < REFRESH_MS && !(failed && (since >= retryMs() || networkUp))) return
-        lastAttempt = System.currentTimeMillis()
+        lastAttempt = nowElapsed
         inFlight = true
         run(Runnable {
             val reading = runCatching { fetch() }.onFailure { Log.w(TAG, "weather unavailable", it) }.getOrNull()
@@ -164,8 +165,11 @@ object Weather {
      * put a China Mobile line in Guangdong in Zhejiang, and over IPv6 the city was another one).
      */
     private fun locate(): Guess? {
-        val v4 = runCatching { get("https://ipv4.icanhazip.com").trim() }.getOrNull()
+        // Asked twice, and ipinfo.io by it too, as in the full app (issue #1990: by the IPv6
+        // connection a Changde, Hunan line came out as Beijing).
+        fun ipv4() = runCatching { get("https://ipv4.icanhazip.com").trim() }.getOrNull()
             ?.takeIf { Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(it) }
+        val v4 = ipv4() ?: run { Thread.sleep(1_500); ipv4() }
         runCatching {
             val ip = JSONObject(get(if (v4 != null) "https://ipwho.is/$v4" else "https://ipwho.is/"))
             if (ip.optBoolean("success", true)) {
@@ -174,7 +178,7 @@ object Weather {
             }
         }.onFailure { Log.w(TAG, "ipwho.is", it) }
         runCatching {
-            val ip = JSONObject(get("https://ipinfo.io/json"))
+            val ip = JSONObject(get(if (v4 != null) "https://ipinfo.io/$v4/json" else "https://ipinfo.io/json"))
             val loc = ip.getString("loc").split(',')
             return Guess(loc[0].toFloat(), loc[1].toFloat(), ip.optString("city").ifBlank { null }, ip.optString("country") == "CN")
         }.onFailure { Log.w(TAG, "ipinfo.io", it) }

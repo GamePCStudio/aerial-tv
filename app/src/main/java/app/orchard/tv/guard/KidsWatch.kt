@@ -1,5 +1,6 @@
 package app.orchard.tv.guard
 
+import app.orchard.tv.system.Receivers
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
@@ -21,6 +22,7 @@ import app.orchard.tv.dream.AerialDream
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.KidsLock
 import app.orchard.tv.settings.Restricted
+import app.orchard.tv.system.DeviceProfile
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.system.SystemProbe
 
@@ -40,6 +42,9 @@ object KidsWatch {
 
     /** Without Home Guard, how often usage stats are read for an app to keep away. */
     private const val USAGE_TICK_MS = 2_000L
+
+    /** As long after a boot as Home Guard's boot window (HomeGuardService.BOOT_WINDOW_MS). */
+    private const val BOOT_STOCK_HOLD_MS = 3 * 60 * 1000L
 
     private val handler = Handler(Looper.getMainLooper())
     private var app: Context? = null
@@ -73,7 +78,7 @@ object KidsWatch {
             app = context.applicationContext
             AerialSettings.init(context)
             Restricted.init(context)
-            ContextCompat.registerReceiver(app!!, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+            Receivers.register(app!!, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         }
         poke()
     }
@@ -160,7 +165,11 @@ object KidsWatch {
             .onFailure { DiagLog.i("kids: could not bring Aerial back: $it") }
     }
 
-    private val appCache = HashMap<String, Boolean>()
+    private val appCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val usageWorker by lazy { java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "AerialKidsUsage").apply { isDaemon = true } } }
+    private val usageQueryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun clearAppCache() { appCache.clear() }
 
     /**
      * Whether the mode keeps [pkg] off the screen: once locked every app, else whatever is not
@@ -170,11 +179,28 @@ object KidsWatch {
     fun keepsAway(ctx: Context, pkg: String): Boolean {
         if (!Restricted.active || pkg == ctx.packageName) return false
         if (Restricted.lock == null && (!Restricted.blockOthers || pkg in Restricted.allowedPackages)) return false
+        if (Restricted.lock == null && bootStockHold(ctx, pkg)) return false
         if (pkg == keyboard(ctx)) return false
         return pkg in Restricted.sourcePlayers || SystemProbe.isSettingsApp(ctx, pkg) || appCache.getOrPut(pkg) {
             val pm = ctx.packageManager
             runCatching { pm.getLeanbackLaunchIntentForPackage(pkg) != null || pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
         }
+    }
+
+    /**
+     * The stock launcher in the first minutes after a boot on a TV whose profile leaves it on screen
+     * then (bootStockMs): Home Guard holds back for it, and this mode must too. MiTV4-ANSM0 (Android
+     * 6.0.1) with bootStockMs 35000: the mode took PatchWall away 1.5 s before the guard's hold
+     * began, PatchWall never finished its start, and the Mi Home services it enables stayed disabled,
+     * so the TV showed offline in the Mi Home app (issue #2028, the reporter's logcat).
+     */
+    private fun bootStockHold(ctx: Context, pkg: String): Boolean {
+        if (SystemClock.elapsedRealtime() > BOOT_STOCK_HOLD_MS) return false
+        if (runCatching { DeviceProfile.current(ctx).bootStockMs }.getOrDefault(0) <= 0) return false
+        return runCatching {
+            ctx.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                .any { it.activityInfo.packageName == pkg }
+        }.getOrDefault(false)
     }
 
     private fun keyboard(ctx: Context): String? =
@@ -195,10 +221,23 @@ object KidsWatch {
             !homeInFront && app?.let { HomeGuardService.usageStatsAllowed(it) } == true
 
     private fun keepAwayByUsage(ctx: Context) {
-        val front = frontByUsage(ctx) ?: return
-        if (!keepsAway(ctx, front)) return
-        noteKeptAway(ctx, front)
-        bringBack(ctx, "$front in front (usage stats)")
+        if (!usageQueryInFlight.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        usageWorker.execute {
+            val front = try {
+                frontByUsage(appCtx)
+            } finally {
+                usageQueryInFlight.set(false)
+            }
+            if (front != null) {
+                handler.post {
+                    if (!watchesUsage()) return@post
+                    if (!keepsAway(appCtx, front)) return@post
+                    noteKeptAway(appCtx, front)
+                    bringBack(appCtx, "$front in front (usage stats)")
+                }
+            }
+        }
     }
 
     private fun frontByUsage(ctx: Context): String? = runCatching {

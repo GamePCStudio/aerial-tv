@@ -48,6 +48,8 @@ object Brightness {
         if (hidden(context)) return null
         // Hisense laser: the light source's own level, which screen_brightness does not touch.
         HisenseLaserPanel.level(context)?.let { return it }
+        // Hisense VIDAA on the MStar middleware: the panel's own 0..30 backlight (VidaaBacklight).
+        VidaaBacklight.level(context)?.let { return it }
         // TCL MS901 / MStar ONLY: read the TV's own brightness store, not the picture SDK's
         // getBacklight() (that one returns a scaled MStar register, not a percentage). Every
         // other TV falls through to the original branches below, byte for byte unchanged.
@@ -66,7 +68,9 @@ object Brightness {
             installed(context, "com.tcl.settings") || installed(context, "com.sony.dtv.configsettings") ||
                 // Sony's name on Dangbei's China firmware (BRAVIA BF1, the full app's issue #1355).
                 Build.MANUFACTURER.equals("Sony", ignoreCase = true) -> null
-            DeviceProfile.current(context).ignoresScreenBrightness -> null
+            // The middleware's own backlight where the profile says screen_brightness moves nothing
+            // (VendorBacklight, shared with the full app: #2033 #2021).
+            DeviceProfile.current(context).ignoresScreenBrightness -> VendorBacklight.level()?.let { it / 100f }
             Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context) -> null
             else -> runCatching { Settings.System.getInt(r, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f }.getOrNull()
         }
@@ -81,6 +85,18 @@ object Brightness {
             val next = HisenseLaserPanel.step(current, direction)
             HisenseLaserPanel.setLevel(context, next)
             return next
+        }
+        // Hisense VIDAA backlight: one of the panel's own 31 notches a step.
+        VidaaBacklight.level(context)?.let { current ->
+            val next = VidaaBacklight.step(current, direction)
+            return if (VidaaBacklight.setLevel(context, next)) next else current
+        }
+        if (DeviceProfile.current(context).ignoresScreenBrightness && !installed(context, "com.xiaomi.mitv.settings") && !installed(context, "com.tcl.settings")) {
+            VendorBacklight.level()?.let { current ->
+                val step = (if (direction > 0) (current / 5 + 1) * 5 else ((current + 4) / 5 - 1) * 5).coerceIn(1, 100)
+                VendorBacklight.setLevel(step)
+                return VendorBacklight.level()?.let { it / 100f }
+            }
         }
         val current = level(context) ?: return null
         val percent = Math.round(current * 100)

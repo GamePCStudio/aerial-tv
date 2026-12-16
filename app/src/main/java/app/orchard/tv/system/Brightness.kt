@@ -98,7 +98,7 @@ object Brightness {
      * and the firmware refuses third-party writes to its own setting, so Aerial tracks the level it
      * set, seeded once per process from the panel itself when it has none.
      */
-    private var mitvLevel: Int? = null
+    @Volatile private var mitvLevel: Int? = null
 
     private const val PREFS = "aerial"
     private const val KEY_MITV_LEVEL = "mitv_backlight"
@@ -114,12 +114,25 @@ object Brightness {
     /** Current level as 0..1, or null when Aerial cannot change it on this TV. */
     fun level(context: Context): Float? = level(context, probeSkyworth = true)
 
+    /**
+     * Where the row shows the TV's own level rather than a percentage: how many notches that level
+     * has (a Hisense laser set's 0..10, a VIDAA panel's 0..30); null for a percentage.
+     * [VidaaBacklight.active] is set by the level read that runs before Control Center opens.
+     */
+    fun notches(context: Context): Int? = when {
+        HisenseLaserPanel.active -> HisenseLaserPanel.LEVEL_MAX
+        VidaaBacklight.active -> VidaaBacklight.LEVEL_MAX
+        else -> null
+    }
+
     private fun level(context: Context, probeSkyworth: Boolean): Float? {
         SystemProbe.noteXgimiFirmware(context)
         // FengOS projectors: never read or write it (SystemProbe.hidesBrightness, issue #1668).
         if (SystemProbe.hidesBrightness(context)) return null
         // Hisense laser: the light source's own level, which screen_brightness does not touch.
         HisenseLaserPanel.level(context)?.let { return it }
+        // Hisense VIDAA on the MStar middleware: the panel's own 0..30 backlight (VidaaBacklight).
+        VidaaBacklight.level(context)?.let { return it }
         // XGIMI: the real brightness is the DLP light-engine level; the system screen_brightness
         // setting does not follow it (issue #241).
         SystemProbe.xgimiBrightnessLevel()?.let { return it }
@@ -147,11 +160,15 @@ object Brightness {
             // A Xiaomi TV where neither place works: open the TV's own backlight slider rather than
             // show one that changes nothing (issue #346).
             isXiaomi(context) -> null
+            // Where the profile says screen_brightness moves nothing, the middleware's own backlight
+            // if it answers (Konka 9652 #2033, Coocaa 5S09_A3 #2021; see VendorBacklight).
+            DeviceProfile.current(context).ignoresScreenBrightness && VendorBacklight.level() != null ->
+                VendorBacklight.level()?.let { it / 100f }
             // TCL, Sony, Hisense VIDAA, LeTV and Skyworth/Coocaa drive the backlight through
             // their own TV services and ignore the system setting; Control Center opens their
             // picture panels. Before Android 6.0 WRITE_SETTINGS is granted at install.
             isTcl(context) || isSony(context) || isVidaa(context) || isLetv(context) || SystemProbe.skyworthPicturePanel(context) ||
-                DeviceProfile.current(context).ignoresScreenBrightness ||
+                DeviceProfile.current(context).ignoresScreenBrightness || xgimiWithoutLightEngine() ||
                 Build.VERSION.SDK_INT >= 23 && !Settings.System.canWrite(context) -> null
             else -> {
                 // Only extend the standard path; existing native controls and picture panels win.
@@ -165,6 +182,17 @@ object Brightness {
             }
         }
     }
+
+    /**
+     * An XGIMI on the MStar `ironman` platform (its GimiConfigManager is there) without the DLP
+     * light-engine HAL: nothing a third-party app can write changes the picture. Z6X 4th gen XK03U
+     * (m7221, Android 8): the slider sprang back to 102, the panel never changed, no backlight node
+     * under /sys, and the light HAL's CPU time stayed flat while it was dragged; its only brightness
+     * is a picture setting for video playback (issue #1822, the reporter's adb). The model string is
+     * "XGIMI TV" on other XGIMIs too, so the platform tells, not the model.
+     */
+    private fun xgimiWithoutLightEngine(): Boolean =
+        !SystemProbe.hasXgimiBrightness && runCatching { Class.forName("com.xgimi.clients.GimiConfigManager") }.isSuccess
 
     /**
      * XGIMI's light-engine level one notch from [current], or null on a TV without the engine.
@@ -201,6 +229,11 @@ object Brightness {
             HisenseLaserPanel.setLevel(context, next)
             return next
         }
+        // Hisense VIDAA backlight: one of the panel's own 31 notches a step, for the same reason.
+        VidaaBacklight.level(context)?.let { current ->
+            val next = VidaaBacklight.step(current, direction)
+            return if (VidaaBacklight.setLevel(context, next)) next else current
+        }
         SystemProbe.xgimiBrightnessLevel()?.let { current ->
             val next = xgimiStep(current, direction) ?: return current
             val level = Math.round(next * SystemProbe.xgimiBrightnessMax)
@@ -217,6 +250,12 @@ object Brightness {
             val value = if (next == 10) 100 else (next - 1) * 11
             JmgoDlp.setLevel(context, value)
             return value / 100f
+        }
+        if (DeviceProfile.current(context).ignoresScreenBrightness && !isXiaomi(context) && !isTcl(context)) {
+            VendorBacklight.level()?.let { current ->
+                VendorBacklight.setLevel(stepPercent(current, direction))
+                return VendorBacklight.level()?.let { it / 100f }
+            }
         }
         val current = level(context, probeSkyworth = false) ?: return null
         val percent = Math.round(current * 100)
@@ -291,7 +330,7 @@ private object JmgoDlp {
 
     private class Api(val manager: Any, val get: java.lang.reflect.Method, val set: java.lang.reflect.Method)
 
-    private var failed = false
+    @Volatile private var failed = false
     private var cached: Api? = null
 
     @Synchronized
@@ -374,7 +413,7 @@ private object TclPicture {
 private object TclPq {
     private class Api(val manager: Any, val get: java.lang.reflect.Method, val set: java.lang.reflect.Method, val current: Any, val save: Any)
 
-    private var failed = false
+    @Volatile private var failed = false
 
     private fun api(context: Context): Api? {
         if (failed) return null
@@ -413,7 +452,7 @@ private object TclPq {
  */
 private object SkyworthPicture {
     private class Api(val api: Any, val get: java.lang.reflect.Method, val set: java.lang.reflect.Method)
-    private var failed = false
+    @Volatile private var failed = false
     private var cached: Api? = null
 
     fun isSkyworth(context: Context): Boolean =

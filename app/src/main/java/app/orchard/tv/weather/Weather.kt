@@ -74,6 +74,7 @@ object Weather {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var started = false
     private var lastAttempt = 0L
+    private var lastAttemptElapsed = Long.MIN_VALUE / 2
     private var job: Job? = null
 
     fun init(context: Context) {
@@ -115,7 +116,8 @@ object Weather {
 
     /** How long until [refreshIfStale] would fetch, at the earliest. */
     private fun dueInMs(): Long {
-        val since = System.currentTimeMillis() - lastAttempt
+        if (lastAttemptElapsed < 0L) return 0L
+        val since = android.os.SystemClock.elapsedRealtime() - lastAttemptElapsed
         return ((if (failed) retryMs() else REFRESH_MS) - since).coerceAtLeast(0L)
     }
 
@@ -123,7 +125,7 @@ object Weather {
     fun refreshIfStale(networkCameUp: Boolean = false) {
         if (!started) return
         if (job?.isActive == true) return
-        val since = System.currentTimeMillis() - lastAttempt
+        val since = if (lastAttemptElapsed < 0L) REFRESH_MS else android.os.SystemClock.elapsedRealtime() - lastAttemptElapsed
         if (since >= REFRESH_MS || (failed && (networkCameUp || since >= retryMs()))) refresh()
     }
 
@@ -165,6 +167,7 @@ object Weather {
 
     private fun refresh() {
         lastAttempt = System.currentTimeMillis()
+        lastAttemptElapsed = android.os.SystemClock.elapsedRealtime()
         lastResult = "pending"
         job?.cancel()
         job = scope.launch {
@@ -253,8 +256,11 @@ object Weather {
     private fun locate(): Guess? {
         // Over IPv6 the databases place China Mobile's prefixes in another city of the province
         // (a Foshan line came out as Jiangmen), so the IPv4 address is asked for and looked up.
-        val v4 = runCatching { get("https://ipv4.icanhazip.com").trim() }.getOrNull()
+        // Asked twice: where it fails, both lookups go by the connection, which on an IPv6-first
+        // network is the IPv6 one (a Changde, Hunan line came out as Beijing, issue #1990).
+        fun ipv4() = runCatching { get("https://ipv4.icanhazip.com").trim() }.getOrNull()
             ?.takeIf { Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(it) }
+        val v4 = ipv4() ?: run { Thread.sleep(1_500); ipv4() }
         runCatching {
             val ip = JSONObject(get(if (v4 != null) "https://ipwho.is/$v4" else "https://ipwho.is/"))
             if (ip.optBoolean("success", true)) {
@@ -268,7 +274,7 @@ object Weather {
         }.onFailure { Log.w(TAG, "ipwho.is", it) }
         runCatching {
             // ipinfo.io: no key, and its "loc" is "lat,lon".
-            val ip = JSONObject(get("https://ipinfo.io/json"))
+            val ip = JSONObject(get(if (v4 != null) "https://ipinfo.io/$v4/json" else "https://ipinfo.io/json"))
             val loc = ip.getString("loc").split(',')
             return Guess(
                 loc[0].toFloat(),
@@ -373,9 +379,23 @@ object Weather {
         return try {
             val code = c.responseCode
             if (code !in 200..299) throw HttpStatus(code)
-            c.inputStream.use { it.readBytes().decodeToString() }
+            c.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_WEATHER_BYTES) error("weather response too large")
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray().decodeToString()
+            }
         } finally {
             c.disconnect()
         }
     }
+
+    private const val MAX_WEATHER_BYTES = 1024 * 1024
 }

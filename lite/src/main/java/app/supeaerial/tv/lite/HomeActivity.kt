@@ -82,6 +82,8 @@ class HomeActivity : Activity(), HomeView.Host {
         // SuperHome's 「音量」: where the choice says so, the TV's music volume is lifted now, on the
         // way Home comes up after a boot; the watch that holds it there is registered with it.
         Volume.start(this)
+        // Control Center reads brightness on the main thread: bind Hisense's services ahead of it.
+        VidaaBacklight.warm(this)
         layout = LayoutStore(this)
         migrateOldLayout()
         root = FrameLayout(this)

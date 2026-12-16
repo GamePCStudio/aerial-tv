@@ -404,8 +404,23 @@ fun LiveWallpaper(
             // The picture as it was, of an earlier moment, rather than black; it catches up behind
             // the app (LaunchedEffect(keep)).
             DiagLog.i("wallpaper film: no frame in time to leave on")
-            if (fileFramesShut(context)) pictureStale = true
             cover.snapTo(0f)
+            if (fileFramesShut(context)) {
+                pictureStale = true
+                // Where the file is not read here and nothing copies the film (Android 6, Amlogic),
+                // that catch-up comes 3 s into the app; back sooner, the film went on from the
+                // picture's moment, and back sooner each time it replayed the same seconds from the
+                // same picture, which looked frozen (Mi TV 4A MiTV4-ANSM0, Android 6.0.1, issue
+                // #2045: 217586 ms on every return). The key frame decoded in the app now, the
+                // video decoder let go first, as an app may need it (issue #2011).
+                p.stop()
+                val key = withTimeoutOrNull(LEAVE_FRAME_MS) { reader.keyFrameInApp(film, at, Wallpapers.screenW, Wallpapers.screenH) }
+                if (key != null && player === p) {
+                    Wallpapers.useLiveFrame(key, film, at)
+                    pictureStale = false
+                    DiagLog.i("wallpaper left on its key frame, decoded in the app, in ${android.os.SystemClock.elapsedRealtime() - started} ms")
+                }
+            }
             return
         }
         // Shown, then the decoder goes; kept and frosted after (1.4 s on MiTV-MFTR0).
@@ -642,7 +657,7 @@ fun LiveWallpaper(
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { release() } }
+    DisposableEffect(Unit) { onDispose { release(); reader.shutdown() } }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -941,8 +956,12 @@ private suspend fun captureOnce(view: SurfaceView, w: Int = view.width, h: Int =
         FilmFrames.copyWasSlow()
     }
     if (unread == "green") copyLostColour = true
-    if (result != PixelCopy.SUCCESS || unread != null) DiagLog.i("wallpaper frame copy: result $result, $unread, $took ms")
-    return bitmap.takeIf { result == PixelCopy.SUCCESS && unread == null }
+    if (result != PixelCopy.SUCCESS || unread != null) {
+        DiagLog.i("wallpaper frame copy: result $result, $unread, $took ms")
+        bitmap.recycle()
+        return null
+    }
+    return bitmap
 }
 
 /**
@@ -968,7 +987,7 @@ private suspend fun captureOnce(view: SurfaceView, w: Int = view.width, h: Int =
  * restarted. Stock 1.69 had stuck there once as well (one call, Apple's host slow). Opening the
  * file still worked; every frame stuck, playing or paused.
  */
-private class FrameReader(private val context: android.content.Context) {
+internal class FrameReader(private val context: android.content.Context) {
     /** A thread and the retriever opened on it. Its thread goes after a while idle. */
     private class Worker {
         val executor = java.util.concurrent.ThreadPoolExecutor(
@@ -1069,14 +1088,16 @@ private class FrameReader(private val context: android.content.Context) {
         }
         if (!quiet || frame == null) DiagLog.i("wallpaper ${if (exact) "frame" else if (nearest) "key frame" else "glass frame"} decoded: ${frame != null} in ${android.os.SystemClock.elapsedRealtime() - started} ms")
         val sized = frame?.let {
-            val sized = if (it.width == w && it.height == h) it else Bitmap.createScaledBitmap(it, w, h, true)
-            if (sized.isMutable && sized.config == Bitmap.Config.ARGB_8888) sized else sized.copy(Bitmap.Config.ARGB_8888, true)
+            val scaled = if (it.width == w && it.height == h) it else Bitmap.createScaledBitmap(it, w, h, true).also { s -> if (s !== it) it.recycle() }
+            if (scaled.isMutable && scaled.config == Bitmap.Config.ARGB_8888) scaled
+            else scaled.copy(Bitmap.Config.ARGB_8888, true).also { c -> if (c !== scaled) scaled.recycle() }
         }
         // The decoder can lose the colour too: on Xiaomi MiTV-MFTP0 (Android 9) the wallpaper and
         // the glass still turned green in 1.36, which reads the film's file wherever the copy of
         // the screen came back green (issue #284). Only green: a dark film's frame may well be.
         if (sized != null && unreadable(sized) == "green") {
             DiagLog.i("wallpaper decoded frame is green; not used")
+            sized.recycle()
             return null
         }
         return sized
@@ -1090,11 +1111,21 @@ private class FrameReader(private val context: android.content.Context) {
     suspend fun keyFrameInApp(id: String, atMs: Long, w: Int, h: Int, quiet: Boolean = false): Bitmap? =
         keyFrameDecodedInApp(context, id, atMs, w, h, quiet)?.bitmap
 
-    /** Lets the file go; the next frame opens it again. */
+    /** Lets the file go; the next frame opens it again on the same worker (its thread exits after 30 s idle). */
     fun close() {
         val w = worker
         runCatching { w.executor.execute { w.close() } }
     }
+
+    /** Releases the retriever and shuts the worker down permanently when the composable leaves. */
+    fun shutdown() {
+        val w = worker
+        w.abandoned = true
+        runCatching { w.executor.execute { w.close() } }
+        runCatching { w.executor.shutdown() }
+    }
+
+    internal suspend fun <T : Any> runOnWorkerForTest(block: () -> T?): T? = onWorker("test") { block() }
 
     private fun retrieverFor(w: Worker, id: String): MediaMetadataRetriever? {
         if (w.openFor == id) w.retriever?.let { return it }

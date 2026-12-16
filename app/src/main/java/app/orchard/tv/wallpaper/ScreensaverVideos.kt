@@ -17,6 +17,7 @@ object ScreensaverVideos {
     const val MAX_FILE_BYTES = 2_000_000_000L
     /** Always left free on the TV, whatever the films' share allows. */
     private const val KEEP_FREE_BYTES = 1024L * 1024 * 1024
+    private const val MIN_KEEP_FREE_BYTES = 256L * 1024 * 1024
     private const val MAX_VIDEOS = 64
     private val idPattern = Regex("[a-f0-9]{32}")
 
@@ -34,19 +35,43 @@ object ScreensaverVideos {
             }.getOrNull()
         }.sortedBy { it.id }
 
+    /** Active streams reserve one library slot and the full declared size each. Guarded by this. */
+    private val inFlight = mutableMapOf<File, Long>()
+
     /**
      * How large one more film may be (issue #1164; 512 MB in all before). The films may take half of
      * the room they and the free space make together, never the last [KEEP_FREE_BYTES]: the owner
      * chose them, unlike the aerial cache, which takes a quarter and evicts itself. [pending] is an
      * upload already written to the same storage, so its bytes count as free.
      */
+    @Synchronized
     fun room(context: Context, pending: Long = 0): Long {
         val films = all(context)
-        if (films.size >= MAX_VIDEOS) return 0
+        if (films.size + inFlight.size >= MAX_VIDEOS) return 0
         val stored = films.sumOf { it.file.length() }
-        val free = directory(context).usableSpace + pending
-        return minOf((free + stored) / 2 - stored, free - KEEP_FREE_BYTES, MAX_FILE_BYTES).coerceAtLeast(0)
+        val reserved = inFlight.values.sum()
+        // Sample files before free space. Bytes arriving between the two reads can only
+        // make the estimate more conservative.
+        val written = inFlight.entries.sumOf { (part, length) -> minOf(part.length(), length) }
+        val dir = directory(context)
+        return roomForUpload(dir.usableSpace + pending, dir.totalSpace, stored, reserved, written)
     }
+
+    internal fun roomForUpload(usable: Long, total: Long, stored: Long, reserved: Long, written: Long): Long {
+        // Project the library after the active streams finish. The filesystem has already
+        // deducted their written bytes, but all of each film counts against the half-share.
+        val free = (usable - (reserved - written)).coerceAtLeast(0L)
+        val library = stored + reserved
+        return minOf((free + library) / 2 - library, free - keepFree(total), MAX_FILE_BYTES).coerceAtLeast(0)
+    }
+
+    /**
+     * What is always left free: [KEEP_FREE_BYTES], or an eighth of a smaller data partition, at
+     * least [MIN_KEEP_FREE_BYTES]. Sony BRAVIA VH1 (Android 10, issue #1975) has about 4 GB of
+     * data with 970 MB free: the whole free space was under the reserve and no video could be sent.
+     */
+    internal fun keepFree(totalBytes: Long): Long =
+        if (totalBytes <= 0) KEEP_FREE_BYTES else minOf(KEEP_FREE_BYTES, totalBytes / 8).coerceAtLeast(MIN_KEEP_FREE_BYTES)
 
     /**
      * A film sent as the request body, [length] bytes, written straight into the library's directory:
@@ -54,8 +79,12 @@ object ScreensaverVideos {
      * nothing, when it cannot fit. The lock is not held while the bytes arrive.
      */
     fun receive(context: Context, input: InputStream, length: Long, name: String): ScreensaverVideo? {
-        if (length <= 0 || length > room(context) || titleOf(name) == null) return null
+        if (length <= 0 || titleOf(name) == null) return null
         val part = File(directory(context), "import-${UUID.randomUUID().toString().replace("-", "")}.part")
+        synchronized(this) {
+            if (length > room(context)) return null
+            inFlight[part] = length
+        }
         return try {
             part.outputStream().use { out ->
                 val buffer = ByteArray(256 * 1024)
@@ -67,11 +96,19 @@ object ScreensaverVideos {
                     left -= n
                 }
             }
-            add(context, part, name)
+            // Transfer the reserved slot to the published film without admitting another
+            // stream in between. add() credits the completed file via its pending size.
+            synchronized(this) {
+                inFlight.remove(part)
+                add(context, part, name)
+            }
         } catch (e: IOException) {
             Log.w("AerialVideos", "screensaver video upload broke off", e)
             null
-        } finally { part.delete() }
+        } finally {
+            synchronized(this) { inFlight.remove(part) }
+            part.delete()
+        }
     }
 
     /** The upload is already on disk and is taken over. Validate it first, and publish a complete directory. */
@@ -79,8 +116,10 @@ object ScreensaverVideos {
     fun add(context: Context, upload: File, name: String): ScreensaverVideo? {
         val root = directory(context)
         // Only abandoned imports, never a film that has been published or one being copied now.
-        root.listFiles()?.filter { it.name.startsWith("import-") && it.lastModified() < System.currentTimeMillis() - 3_600_000 }
-            ?.forEach { it.deleteRecursively() }
+        root.listFiles()?.filter {
+            it.name.startsWith("import-") && it != upload && it !in inFlight &&
+                it.lastModified() < System.currentTimeMillis() - 3_600_000
+        }?.forEach { it.deleteRecursively() }
         val size = upload.length()
         if (size <= 0 || size > room(context, pending = size)) return null
         val title = titleOf(name) ?: return null

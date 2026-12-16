@@ -29,10 +29,10 @@ enum class ScreensaverMode(val key: String) {
 
 /**
  * What is behind Home, as the full app's wallpaper/Wallpapers.kt with its ids, so the phone page
- * works the same: Bing's photo of the day ("daily:latest" follows the newest; the last eight are
- * kept), SuperHome's own pictures, shipped in the APK ("still:<key>"), Aerial's built-in pictures
- * ("grad:<key>"), the owner's photos from the phone
- * ("photo:<id>"; "photos:rotate" shows a different one each day). Lite has no moving wallpapers.
+ * works the same: Bing's photo of the day ("daily:latest" follows the newest; the last eight
+ * and the one selected by date are kept), SuperHome's own pictures, shipped in the APK
+ * ("still:<key>"), Aerial's built-in pictures ("grad:<key>"), the owner's photos
+ * from the phone ("photo:<id>"; "photos:rotate" shows a different one each day). Lite has no moving wallpapers.
  *
  * Home's backdrop is baked once per picture at the screen's size, shaded, kept on disk; its frosted
  * copy makes the glass. Main thread for state; [load] and the fetches run on a background thread.
@@ -100,7 +100,11 @@ object Wallpapers {
     fun resolve(id: String = selectedId): Wallpaper? = when (id) {
         LATEST_DAILY -> items.firstOrNull { it.kind == WallpaperKind.Daily }
         ROTATE_PHOTOS -> items.filter { it.kind == WallpaperKind.Photo }.sortedBy { it.id }.let { photos ->
-            if (photos.isEmpty()) resolve(LATEST_DAILY) else photos[(photoSlot() % photos.size).toInt()]
+            if (photos.isEmpty()) resolve(LATEST_DAILY) else {
+                val n = photos.size
+                val idx = (((photoSlot() % n) + n) % n).toInt()
+                photos[idx]
+            }
         }
         else -> items.firstOrNull { it.id == id }
     }
@@ -282,20 +286,24 @@ object Wallpapers {
                     val path = if (Ui.screenW > 1920) img.getString("urlbase") + "_UHD.jpg" else img.getString("url")
                     val tmp = File(file.path + ".part")
                     val c = open("https://cn.bing.com$path")
-                    try { c.inputStream.use { input -> FileOutputStream(tmp).use { input.copyTo(it) } } } finally { c.disconnect() }
-                    if (tmp.renameTo(file)) added = true
+                    try {
+                        c.inputStream.use { input -> FileOutputStream(tmp).use { input.copyTo(it) } }
+                        if (tmp.renameTo(file)) added = true
+                    } finally {
+                        c.disconnect()
+                        if (tmp.exists()) tmp.delete()
+                    }
                 }
                 val copyright = img.optString("copyright")
                 val title = img.optString("title").ifBlank { copyright.substringBefore(" (").ifBlank { date } }
                 index.put(JSONObject().put("date", date).put("title", title).put("caption", copyright).put("start", img.optString("fullstartdate")))
             }
-            File(dailyDir, "index.json").writeText(index.toString())
-            val keep = (0 until index.length()).map { index.getJSONObject(it).getString("date") + ".jpg" }.toSet()
-            dailyDir.listFiles { f -> f.name.endsWith(".jpg") && f.name !in keep }?.forEach { it.delete() }
+            val selected = if (before == market) prefs.getString("selected", null) else null
+            val listChanged = writeDailyIndex(dailyDir, index, selected)
             prefs.edit().putLong("daily_checked", now).apply()
-            if (added) synchronized(thumbs) { thumbs.remove(LATEST_DAILY) }
+            if (added || listChanged) synchronized(thumbs) { thumbs.remove(LATEST_DAILY) }
             dailyFailed = false
-            added
+            added || listChanged
         }.onFailure { dailyFailed = true; Log.w(TAG, "daily photos unavailable", it) }.getOrDefault(false)
     }
 
@@ -306,10 +314,18 @@ object Wallpapers {
      */
     @Volatile var dailyFailed = false; private set
 
-    private fun open(url: String): java.net.HttpURLConnection = try {
-        Net.open(url).also { it.responseCode }
-    } catch (e: javax.net.ssl.SSLException) {
-        Net.open(url.replaceFirst("https://", "http://"))
+    private fun open(url: String): java.net.HttpURLConnection {
+        val c = Net.open(url)
+        return try {
+            c.responseCode
+            c
+        } catch (e: javax.net.ssl.SSLException) {
+            c.disconnect()
+            Net.open(url.replaceFirst("https://", "http://"))
+        } catch (e: Exception) {
+            c.disconnect()
+            throw e
+        }
     }
 
     private fun bing(path: String): String {
@@ -321,6 +337,7 @@ object Wallpapers {
 
     /** Stores an uploaded picture, halved until its longer side is under 5120 px, and returns its id. Off the main thread. */
     fun addPhoto(input: InputStream): String? {
+        if (photoDir.usableSpace < 256L * 1024 * 1024) return null
         val tmp = File.createTempFile("upload", ".bin", app.cacheDir)
         return try {
             FileOutputStream(tmp).use { input.copyTo(it) }
