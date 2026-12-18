@@ -20,9 +20,9 @@ android {
         // Android 4.0.
         minSdk = 14
         targetSdk = 34
-        // This branch restarts versioning: 1xx for the SuperHome line. Carries upstream's Lite 1.52.
-        versionCode = 145
-        versionName = "1.44"
+        // This branch restarts versioning: 1xx for the SuperHome line. Carries upstream's Lite 1.53.
+        versionCode = 146
+        versionName = "1.45"
     }
 
     // Signed with this branch's own key (local/signing.properties, handed to Actions as secrets);
@@ -94,6 +94,7 @@ val copySources by tasks.registering(Copy::class) {
     from(rootProject.file("app/src/main/java/app/orchard/tv/apps/CustomIcons.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/ScreensaverVideos.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DailyIndex.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/PhotoUpload.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/MitvPanel.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/JamdeoBinder.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/VidaaBacklight.kt"))
