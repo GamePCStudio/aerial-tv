@@ -1,7 +1,6 @@
 package app.supeaerial.tv.lite
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
@@ -93,14 +92,7 @@ class GuardService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         refreshStockHomes()
-        info = AccessibilityServiceInfo().apply {
-            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            notificationTimeout = 0
-            // Key filtering is answered by the system only up to Android 11; above that the flag
-            // is kept but never used (onKeyEvent is not called there).
-            flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-        }
+        // The service's own settings live in res/xml/guard.xml, as the full app's do.
         started = true
         // Android 4.x firmwares whose launcher raises no window change at all (Xiaomi's PatchWall
         // up to Android 6): the running tasks still name what is in front there.
