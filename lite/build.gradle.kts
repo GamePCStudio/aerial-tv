@@ -122,9 +122,10 @@ val copyStrings by tasks.registering(Copy::class) {
     }
     into(sharedRes)
     // The sentences SuperHome says about itself: its name, whether it is the TV's Home, and the
-    // Personalize About group's title. Cut here so Lite's own values*/strings.xml is the only
-    // definition — the merged resources would otherwise hold two of the same name.
-    val ours = setOf("app_name", "cc_home_default", "cc_about")
+    // Personalize About group's title, plus the Home Guard's name and description (its own
+    // wording about SuperHome, not upstream's). Cut here so Lite's own values*/strings.xml is
+    // the only definition — the merged resources would otherwise hold two of the same name.
+    val ours = setOf("app_name", "cc_home_default", "cc_about", "guard_name", "guard_description")
     filter { line -> if (ours.any { n -> line.contains("name=\"$n\"") }) "" else line }
 }
 android.sourceSets["main"].res.srcDir(sharedRes)

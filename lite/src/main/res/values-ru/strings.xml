@@ -4,4 +4,8 @@
          sentence is upstream's, kept so a Russian TV still reads its own language. -->
     <string name="cc_home_default">SuperHome — ваш главный экран</string>
     <string name="cc_about">О SuperHome</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_name">SuperHome Home Guard</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_description">Оставляет SuperHome главным экраном на телевизорах, где его нельзя сменить. Не читает содержимое экрана.</string>
 </resources>

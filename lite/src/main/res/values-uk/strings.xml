@@ -3,4 +3,8 @@
     <!-- The Ukrainian counterpart of the same sentence: only the name is SuperHome's. -->
     <string name="cc_home_default">SuperHome — ваш головний екран</string>
     <string name="cc_about">Про SuperHome</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_name">SuperHome Home Guard</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_description">Залишає SuperHome головним екраном на телевізорах, де його не можна змінити. Не читає вміст екрана.</string>
 </resources>

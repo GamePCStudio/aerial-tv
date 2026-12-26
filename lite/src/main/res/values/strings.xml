@@ -58,4 +58,12 @@
     <!-- SuperHome's 「系统帮助」: a row beside 重要提醒 in Control Center, showing a set of pictures. -->
     <string name="sh_help">Help</string>
     <string name="sh_help_empty">No help pictures yet. Put png or jpg files in /sdcard/tv/help/ on this TV, named in the order they should be read (01-boot.png, 02-volume.png …), and open Help again. Left and right turn the pages; OK or Back ends it.</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_name">SuperHome Home Guard</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_description">Keeps SuperHome as your home screen on TVs that do not let you change it. Reads no screen content.</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="sh_guard">Home Guard</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="sh_guard_hint">Where the TV will not let SuperHome be its Home, this keeps it there: another launcher taking the screen is sent back. Turn it on in the TV&#8217;s Accessibility settings; on Android 5 and lower SuperHome can switch it on here.</string>
 </resources>

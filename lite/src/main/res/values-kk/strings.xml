@@ -3,4 +3,8 @@
     <!-- The Kazakh counterpart of the same sentence: only the name is SuperHome's. -->
     <string name="cc_home_default">SuperHome — сіздің басты экраныңыз</string>
     <string name="cc_about">SuperHome туралы</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_name">SuperHome Home Guard</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_description">Басты экранды өзгертуге болмайтын теледидарларда SuperHome-ді басты экран ретінде сақтайды. Экран мазмұнын оқымайды.</string>
 </resources>

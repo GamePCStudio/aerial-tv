@@ -53,4 +53,12 @@
     <!-- 「系统帮助」：右上角设置里和「重要提醒」并排的一行，显示一组图片，程序说明 §26。 -->
     <string name="sh_help">系统帮助</string>
     <string name="sh_help_empty">还没有帮助图片。把 png 或 jpg 按顺序放进电视的 /sdcard/tv/help/ 目录（文件名决定翻阅顺序，例如 01-开机.png、02-音量.png），再按一次「系统帮助」就能看到。左右键翻页，确定或返回退出。</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_name">SuperHome 桌面守护</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="guard_description">在不允许更换桌面的电视上，让 SuperHome 保持为主屏幕。不会读取任何屏幕内容。</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="sh_guard">桌面守护</string>
+    <!-- SuperHome's Home Guard: the accessibility service that keeps it as the TV's Home. -->
+    <string name="sh_guard_hint">当电视不让 SuperHome 成为桌面时，本项守住它：其他桌面抢占屏幕会被拉回。请在电视的「无障碍」设置里开启；安卓 5 及以下可在本页直接开启。</string>
 </resources>

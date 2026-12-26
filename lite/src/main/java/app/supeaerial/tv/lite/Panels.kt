@@ -575,6 +575,14 @@ class Personalize(
                 LiteSettings.homeLocked) { if (it != LiteSettings.homeLocked) onHomeLock(it) }
         }
         col.add(space(context, 10f))
+        // SuperHome's own: Home Guard. The chip follows the TV's accessibility setting rather than
+        // a setting of Lite's own, so a successful write only after the settings page was visited
+        // answers as on, and one that could not be written at all falls back to off again.
+        group {
+            choices(R.string.sh_guard, string(R.string.sh_guard_hint), listOf(false to R.string.st_off, true to R.string.st_on),
+                GuardService.enabled(context)) { GuardService.setEnabled(context, it) }
+        }
+        col.add(space(context, 10f))
         group {
             choices(R.string.st_clock, string(R.string.st_clock_hint), listOf(false to R.string.st_clock_left, true to R.string.st_clock_right),
                 LiteSettings.clockRight) { LiteSettings.chooseClockRight(it); onLayout() }
