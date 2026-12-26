@@ -14,6 +14,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -109,13 +110,16 @@ class HomeActivity : Activity(), HomeView.Host {
         })
         @Suppress("DEPRECATION")
         registerReceiver(connectivity, IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION))
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         showBattery(registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         registerReceiver(clockSet, IntentFilter().apply {
             addAction(Intent.ACTION_DATE_CHANGED)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         })
-        if (savedInstanceState == null && SystemClock.elapsedRealtime() < 3 * 60 * 1000L) openBootApp()
+        val justBooted = savedInstanceState == null && SystemClock.elapsedRealtime() < 3 * 60 * 1000L
+        // The sound first: it ends by bringing Home up, over an app opened before it.
+        if (!HisenseBootSound.start(this, handler) { if (justBooted && !isFinishing) openBootApp() } && justBooted) openBootApp()
     }
 
     /** The first builds kept Home's order as a JSON array in "lite"; LayoutStore keeps it its own way. */
@@ -132,6 +136,7 @@ class HomeActivity : Activity(), HomeView.Host {
         unregisterReceiver(connectivity)
         unregisterReceiver(battery)
         unregisterReceiver(clockSet)
+        unregisterReceiver(screenOff)
         hideSaver()
         Volume.stop()
         proxy.stop()
@@ -208,6 +213,7 @@ class HomeActivity : Activity(), HomeView.Host {
 
     override fun onPause() {
         resumed = false
+        pausedAt = SystemClock.uptimeMillis()
         Kids.homeInFront = false
         handler.removeCallbacks(idle)
         handler.removeCallbacks(weatherTick)
@@ -233,11 +239,22 @@ class HomeActivity : Activity(), HomeView.Host {
             // An explicit Home wins over the brief "just switched" hold. The switch record is
             // kept, so onResume may put the Android picture back after a Lite-initiated pick.
             TclMs901Sources.homeRequested()
+            // Back in the recent apps starts Home too, with no Home key: Home stays as it was left
+            // (the full app's broughtBackByRecents, issue #2098).
+            if (Build.VERSION.SDK_INT >= 22 && !homeByComponent && !intent.hasExtra(EXTRA_FROM_HOME_KEY) &&
+                returnsFromRecents(referrer?.host, SystemClock.uptimeMillis(), awayFrom = pausedAt, screenOffAt = screenOffAt)
+            ) return
             hideSaver()
             closeAll()
             home.reset()
             kidsChanged()
         }
+    }
+
+    private var pausedAt = Long.MIN_VALUE / 2
+    private var screenOffAt = Long.MIN_VALUE / 2
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { screenOffAt = SystemClock.uptimeMillis() }
     }
 
     /** Keys whose press came here and which have not been lifted yet. */

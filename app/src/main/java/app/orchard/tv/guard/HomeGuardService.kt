@@ -2392,7 +2392,7 @@ class HomeGuardService : AccessibilityService() {
         }
         // Kids and Elders mode: an app not chosen for it (or any, once locked) goes straight back
         // to Home. The stock launcher's home activity and input switches are left to the rest below.
-        if (isActivity(pkg, cls) && pkg !in SOURCE_SWITCHERS && stockHomes[pkg]?.contains(cls) != true && KidsWatch.keepsAway(this, pkg)) {
+        if (isActivity(pkg, cls) && pkg !in SOURCE_SWITCHERS && stockHomes[pkg]?.contains(cls) != true && KidsWatch.keepsAway(this, pkg, cls)) {
             Log.i(TAG, "$pkg kept away by Kids mode; bringing Aerial back")
             KidsWatch.noteKeptAway(this, pkg)
             goHome()
@@ -2434,7 +2434,20 @@ class HomeGuardService : AccessibilityService() {
             goHome()
             return
         }
-        val allowed = SystemClock.uptimeMillis() < allowStockUntil
+        var allowed = SystemClock.uptimeMillis() < allowStockUntil
+        // A visit opened for a place inside the stock launcher ends when the viewer leaves that
+        // place for the launcher's home screen: Back in Xiaomi's children's desk finished
+        // KidsHomeActivity and uncovered MainActivityUserMode, and PatchWall stayed in front until
+        // Home was pressed (MiTV-MFFU0, Android 14, issue #2080, the reporter's log).
+        val place = visitPlace
+        if (allowed && place != null && pkg == place.packageName && pkg in stockHomes) {
+            if (cls == place.className) {
+                visitPlaceSeen = true
+            } else if (visitPlaceSeen && cls in stockHomes.getValue(pkg)) {
+                endStockVisit("left ${place.shortClassName} for $cls")
+                allowed = false
+            }
+        }
         if (pkg in stockHomes) {
             // Any of its screens, uncovered once the installer of an update from Control Center closed.
             if (!allowed && isActivity(pkg, cls) && GuardSetup.installerJustClosed(this)) {
@@ -2735,6 +2748,15 @@ class HomeGuardService : AccessibilityService() {
         // Android 11, issue #1798: RecentsTvActivity, then tvlauncher, then a SystemUI event).
         val front = lastWindow?.first
         if (front != null && front != packageName && front !in stockHomes && isApp(front)) return@Runnable
+        // Or unless Aerial, brought back, has opened what the TV starts on since: an input's player
+        // has no launcher entry, and the guard saw no window of it, so the check above passed it
+        // by and Aerial covered HDMI 1 1.3 s after opening it on a wake (FFALCON T966D5, Android
+        // 14, issue #2088, the reporter's log). A stock launcher that comes over the input after
+        // this is answered where its window is seen (bootTargetCovered).
+        if (hasBootSource() && BootOpen.openedWithin(this, since)) {
+            DiagLog.i("guard: the stock launcher came back just after Aerial did, but what the TV starts on was opened since; leaving it")
+            return@Runnable
+        }
         // Up to Android 11, a Home the system handled itself holds app starts back for 5 s, and the
         // start is still to come (TCL MT5879): look once more after that rather than start twice.
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R && aerialResumedAt < broughtBackAt && since < APP_SWITCH_HOLD_MS) {
@@ -3349,6 +3371,9 @@ class HomeGuardService : AccessibilityService() {
 
         val isRunning: Boolean get() = instance != null
 
+        /** The activity last seen in front (package, class); null while unknown or the guard is not running. */
+        val frontWindow: Pair<String, String>? get() = instance?.lastWindow
+
         /** Brings Aerial's Home to the front as Home does; false while the guard is not running. */
         fun bringAerialBack(): Boolean {
             val s = instance ?: return false
@@ -3394,6 +3419,27 @@ class HomeGuardService : AccessibilityService() {
             return true
         }
 
+        /**
+         * Three presses in a row reached Home about 500 ms late: a service that filters keys no
+         * longer answers Android (LatePress, issue #2091). Says in the diagnostics whether this
+         * guard still gets the keys. If it asks for them and gets none, it is the one Android waits
+         * for: bound anew, once per Home. If it gets them, it answers at once and another app's
+         * service holds them up, which is left alone.
+         */
+        fun keysComeLate(context: Context) {
+            val s = instance
+            val filtering = s?.serviceInfo?.flags?.and(AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS).let { it != null && it != 0 }
+            // The three presses took over a second to come: one the guard saw is this recent.
+            val seen = s != null && s.keySeen && SystemClock.elapsedRealtime() - s.keyAtElapsed < LATE_KEYS_SEEN_MS
+            DiagLog.i("guard: keys reach Home 500 ms late; bound=${s != null} filtering=$filtering, the guard gets them=$seen")
+            if (filtering && !seen) {
+                DiagLog.i("guard: asked for keys and gets none; binding it anew")
+                GuardSetup.restartAccessibility(context)
+            }
+        }
+
+        private const val LATE_KEYS_SEEN_MS = 2_000L
+
         fun diagnosticState(): String {
             val s = instance ?: return "Home Guard bound=false resumed=$aerialResumed"
             val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
@@ -3411,6 +3457,14 @@ class HomeGuardService : AccessibilityService() {
         }.getOrDefault(false)
 
         fun refreshCecHome() { instance?.run { watchCecInput(); updateKeyFilter() } }
+
+        /**
+         * A profile written from ADB (ConfigReceiver device_profile) takes hold of the key filter
+         * now: filterHomeAlways and neverFilterKeys were read only at the next window change, and
+         * Home pressed in Aerial right after still went to the firmware (Skyworth K6 Ultra
+         * 8R710_P8F, Android 13, issue #2085: it worked only after a restart).
+         */
+        fun profileChanged() { instance?.run { handler.post { if (!destroyed) updateKeyFilter() } } }
 
         /** Looks once more at boot completion; false if the guard is not running. */
         fun onBootCompleted(): Boolean {
@@ -3484,6 +3538,15 @@ class HomeGuardService : AccessibilityService() {
         private var allowStockUntil = 0L
 
         /**
+         * The screen inside the stock launcher the visit was opened for (Xiaomi's children's desk),
+         * and whether it has been seen in front; see onWindowChanged. Null for the launcher itself.
+         */
+        @Volatile
+        private var visitPlace: ComponentName? = null
+        @Volatile
+        private var visitPlaceSeen = false
+
+        /**
          * When that allowance was set. Starting the stock launcher shows the firmware's own
          * SystemUI over Aerial for a moment — Xiaomi's com.xiaomi.mitv.systemui has a launch intent
          * too, so it counts as an app — and ending the visit there left PatchWall in front with no
@@ -3495,6 +3558,7 @@ class HomeGuardService : AccessibilityService() {
         private var allowStockFrom = 0L
 
         private fun endStockVisit(why: String) {
+            visitPlace = null
             visitContext?.let { GuardSetup.noteStockVisit(it, null) }
             if (allowStockUntil == 0L) return
             if (SystemClock.uptimeMillis() < allowStockUntil) DiagLog.i("guard: stock launcher visit over ($why)")
@@ -3509,9 +3573,11 @@ class HomeGuardService : AccessibilityService() {
          * Lets the stock launcher stay in front until Aerial is back: the viewer opened it on purpose.
          * Kept on disk too, for a guard revived in a new process (GuardSetup.noteStockVisit).
          */
-        fun allowStockLauncher(context: Context? = null) {
+        fun allowStockLauncher(context: Context? = null, place: ComponentName? = null) {
             val now = SystemClock.uptimeMillis()
             allowStockUntil = now + STOCK_VISIT_MS
+            visitPlace = place
+            visitPlaceSeen = false
             allowStockFrom = now
             allowedAway = !aerialResumed
             (context?.applicationContext ?: instance?.applicationContext)?.let {

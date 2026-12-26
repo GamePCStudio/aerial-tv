@@ -52,6 +52,25 @@ class DeviceProfileTest {
         assertEquals("HDMI 1", DeviceProfile.match(json, "MiTV4-ANSM0", 23, 0)!!.labels[7])
     }
 
+    /** Every Hisense VIDAA TV is "VIDAA_TV"; only the MSD6A348 one boots without sound (#1880). */
+    @Test fun deviceConditionHolds() {
+        assertTrue(DeviceProfile.match(json, "VIDAA_TV", 0, 0, "MSD6A348")!!.bootUnmute)
+        assertNull(DeviceProfile.match(json, "VIDAA_TV", 0, 0, "MTK9652"))
+        assertTrue(DeviceProfile.parse(DeviceProfile(bootUnmute = true).toJson()).bootUnmute)
+        assertFalse(DeviceProfile(bootUnmute = true).isEmpty)
+    }
+
+    /** TCL MT5879 drops the filtered power key from firmware 2026100921 on (#1839). */
+    @Test fun incrementalConditionHolds() {
+        fun at(incremental: String) = DeviceProfile.match(json, "tcl_mt5879_cn", 0, 0, "tcl_mt5879_cn", incremental)
+        assertTrue(at("2026100921")!!.neverFilterKeys)
+        assertTrue(at("2026122001")!!.neverFilterKeys)
+        assertNull(at("2025103118"))
+        assertNull(at(""))
+        assertNull(at("eng.root.1"))
+        assertNull(DeviceProfile.match(json, "tc8000_ay30a2", 0, 0, "tc8000_ay30a2", "2026101617"))
+    }
+
     @Test fun jsonRoundTrips() {
         val p = DeviceProfile(setOf(8, 3), mapOf(6 to "HDMI 1"), mapOf(6 to 23), mapOf(7 to 25), true, bootStockMs = 1500)
         val back = DeviceProfile.parse(JSONObject(p.toJson().toString()))

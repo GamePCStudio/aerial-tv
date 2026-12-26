@@ -20,9 +20,9 @@ android {
         // Android 4.0.
         minSdk = 14
         targetSdk = 34
-        // This branch restarts versioning: 1xx for the SuperHome line. Carries upstream's Lite 1.53.
-        versionCode = 146
-        versionName = "1.45"
+        // This branch restarts versioning: 1xx for the SuperHome line. Carries upstream's Lite 1.56.
+        versionCode = 147
+        versionName = "1.46"
     }
 
     // Signed with this branch's own key (local/signing.properties, handed to Actions as secrets);
@@ -101,8 +101,8 @@ val copySources by tasks.registering(Copy::class) {
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/VendorBacklight.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/DeviceProfile.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/OutputDevice.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/system/HomeReturn.kt"))
     into(sharedSources.map { it.dir("app/supeaerial/tv/lite") })
-    // Into SuperHome's package; Compose's state and AndroidX's prefs.edit {} come from Lite's Shims.kt.
     filter { line ->
         when {
             line.startsWith("import androidx.compose.runtime.") || line == "import androidx.core.content.edit" -> ""
